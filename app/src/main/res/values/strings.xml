@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BLE HR Bridge</string>
+    <string name="notification_channel_name">Sincronización de frecuencia cardíaca</string>
+    <string name="notification_channel_description">Mantiene la conexión BLE con el smartwatch y sincroniza el pulso con Health Connect.</string>
+    <string name="health_rationale_title">Permisos de Health Connect</string>
+    <string name="health_rationale_body">Esta aplicación necesita permiso de lectura y escritura de frecuencia cardíaca en Health Connect para registrar automáticamente los valores de BPM medidos por tu smartwatch Bluetooth Low Energy y mostrar la última sincronización registrada. Los datos permanecen en tu dispositivo y no se envían a servidores externos.</string>
+</resources>
