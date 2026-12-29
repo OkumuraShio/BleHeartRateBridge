@@ -122,6 +122,22 @@ class MainActivity : ComponentActivity() {
                                     viewModel.measureAndSyncNow()
                                 }
                             },
+                            onMeasureHeartRateOnly = {
+                                val missingBle = requiredBlePermissions().filterNot(::hasPermission)
+                                if (missingBle.isNotEmpty()) {
+                                    runtimePermissionsLauncher.launch(missingBle.toTypedArray())
+                                } else {
+                                    viewModel.measureHeartRateOnly()
+                                }
+                            },
+                            onMeasureSpo2BpOnly = {
+                                val missingBle = requiredBlePermissions().filterNot(::hasPermission)
+                                if (missingBle.isNotEmpty()) {
+                                    runtimePermissionsLauncher.launch(missingBle.toTypedArray())
+                                } else {
+                                    viewModel.measureSpo2AndBpOnly()
+                                }
+                            },
                             onRequestHistoryAndSleep = {
                                 val missingBle = requiredBlePermissions().filterNot(::hasPermission)
                                 if (missingBle.isNotEmpty()) {

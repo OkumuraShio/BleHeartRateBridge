@@ -28,6 +28,7 @@ object Kw19bProtocol {
     // IDs de comando en byte 4 de 0xFEE3
     const val CMD_HEART_RATE = 0x6D
     const val CMD_SPO2_BP = 0x69
+    const val CMD_EXTRA_6B = 0x6B
     const val CMD_HISTORY_33 = 0x33
     const val CMD_SLEEP_B6 = 0xB6
     const val CMD_STATUS_64 = 0x64
@@ -35,6 +36,30 @@ object Kw19bProtocol {
 
     // Retraso recomendado entre comandos enviados en secuencia por 0xFEE2
     const val COMMAND_DELAY_MS = 150L
+    const val HR_MEASUREMENT_TIMEOUT_MS = 15_000L
+    const val SPO2_BP_MEASUREMENT_TIMEOUT_MS = 20_000L
+
+    // Comandos reales capturados con tshark para encender/apagar sensores (escribir en 0xFEE2)
+    val CMD_START_HEART_RATE: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x06, 0x6D, 0xFF.toByte())
+    val CMD_STOP_HEART_RATE: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x06, 0x6D, 0x00)
+
+    val CMD_START_SPO2_BP: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x08, 0x69, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte())
+    val CMD_STOP_SPO2_BP: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x08, 0x69, 0x00, 0x00, 0x00)
+
+    val CMD_START_EXTRA_6B: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x06, 0x6B, 0xFF.toByte())
+    val CMD_STOP_EXTRA_6B: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x06, 0x6B, 0x00)
+
+    // Comandos ping/confirmación
+    val CMD_PING_FA: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x05, 0xFA.toByte())
+    val CMD_PING_29: ByteArray =
+        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x05, 0x29)
 
     /**
      * Secuencia real capturada con tshark para solicitar historial y sueño en 0xFEE2.
@@ -47,15 +72,14 @@ object Kw19bProtocol {
         byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x07, 0xB6.toByte(), 0x01, 0x02),
         byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x07, 0xB6.toByte(), 0x00, 0x03),
         byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x07, 0xB6.toByte(), 0x01, 0x03),
-        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x05, 0xFA.toByte()),
-        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x05, 0x29)
+        CMD_PING_FA,
+        CMD_PING_29
     )
 
     /**
      * Comando de lectura/estado para solicitar última sincronización en 0xFEE2.
      */
-    val REQUEST_STATUS_COMMAND: ByteArray =
-        byteArrayOf(0xFE.toByte(), 0xEA.toByte(), 0x10, 0x05, 0x29)
+    val REQUEST_STATUS_COMMAND: ByteArray = CMD_PING_29
 
     /**
      * Decodifica el paquete de 9 bytes de actividad diaria en tiempo real desde 0xFEE1.

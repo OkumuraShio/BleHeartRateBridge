@@ -276,10 +276,10 @@ class BleHeartRateManager(private val context: Context) {
 
     /**
      * Solicita lectura inmediata de actividad (0xFEE1), nivel de batería (0x2A19)
-     * y comando de estado (0x29) en 0xFEE2 (o lectura estándar 0x2A37 si se usa modo genérico).
+     * y lectura estándar (0x2A37 si se usa modo genérico).
      */
     @SuppressLint("MissingPermission")
-    fun requestImmediateRefresh(): Boolean {
+    fun requestActivityAndBatteryRefresh(): Boolean {
         val gatt = activeGatt ?: return false
         var queued = false
 
@@ -297,11 +297,6 @@ class BleHeartRateManager(private val context: Context) {
             }
         }
 
-        fee2Characteristic?.let {
-            writeCommandToFee2(Kw19bProtocol.REQUEST_STATUS_COMMAND)
-            queued = true
-        }
-
         standardHrCharacteristic?.let { char ->
             if ((char.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
                 enqueueGattOperation { runCatching { gatt.readCharacteristic(char) }.getOrDefault(false) }
@@ -311,6 +306,48 @@ class BleHeartRateManager(private val context: Context) {
 
         return queued
     }
+
+    fun hasFee2CommandChannel(): Boolean = activeGatt != null && fee2Characteristic != null
+
+    /**
+     * Envía la secuencia de encendido del sensor de frecuencia cardíaca (0x6D):
+     * 1) `FE EA 10 06 6D 00` (limpia cualquier medición previa colgada)
+     * 2) espera 150 ms
+     * 3) `FE EA 10 06 6D FF` (enciende luz verde del pulso)
+     */
+    suspend fun startHeartRateMeasurement(): Boolean =
+        sendCommandSequenceToFee2(
+            listOf(Kw19bProtocol.CMD_STOP_HEART_RATE, Kw19bProtocol.CMD_START_HEART_RATE)
+        )
+
+    /**
+     * Detiene el sensor de frecuencia cardíaca: `FE EA 10 06 6D 00`.
+     */
+    fun stopHeartRateMeasurement(): Boolean =
+        writeCommandToFee2(Kw19bProtocol.CMD_STOP_HEART_RATE)
+
+    /**
+     * Envía la secuencia de encendido de SpO₂ + presión arterial (0x69):
+     * 1) `FE EA 10 08 69 00 00 00`
+     * 2) espera 150 ms
+     * 3) `FE EA 10 08 69 FF FF FF`
+     */
+    suspend fun startSpo2AndBpMeasurement(): Boolean =
+        sendCommandSequenceToFee2(
+            listOf(Kw19bProtocol.CMD_STOP_SPO2_BP, Kw19bProtocol.CMD_START_SPO2_BP)
+        )
+
+    /**
+     * Detiene el sensor de SpO₂ + presión arterial: `FE EA 10 08 69 00 00 00`.
+     */
+    fun stopSpo2AndBpMeasurement(): Boolean =
+        writeCommandToFee2(Kw19bProtocol.CMD_STOP_SPO2_BP)
+
+    /**
+     * Envía el comando de ping/confirmación (`FE EA 10 05 FA` / `FE EA 10 05 29`).
+     */
+    suspend fun sendPingConfirm(): Boolean =
+        sendCommandSequenceToFee2(listOf(Kw19bProtocol.CMD_PING_FA, Kw19bProtocol.CMD_PING_29))
 
     /**
      * Envía un comando en bytes a la característica 0xFEE2 del KW19-B.

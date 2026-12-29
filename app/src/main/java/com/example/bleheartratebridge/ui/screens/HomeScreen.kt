@@ -100,6 +100,8 @@ fun HomeScreen(
     onOpenScanner: () -> Unit,
     onIntervalChange: (Int) -> Unit,
     onMeasureAndSyncNow: () -> Unit,
+    onMeasureHeartRateOnly: () -> Unit,
+    onMeasureSpo2BpOnly: () -> Unit,
     onRequestHistoryAndSleep: () -> Unit,
     onToggleService: () -> Unit,
     onRequestHealthPermissions: () -> Unit,
@@ -256,11 +258,61 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Midiendo y sincronizando…")
+                    Text(runtimeState.measuringLabel ?: "Midiendo y sincronizando…")
                 } else {
                     Icon(Icons.Rounded.Sync, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Medir y sincronizar ahora", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+
+            // Botones individuales opcionales para disparar cada sensor por separado
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (!healthConnectState.hasPermissions &&
+                            healthConnectState.status == HealthConnectStatus.AVAILABLE
+                        ) {
+                            onRequestHealthPermissions()
+                        } else {
+                            onMeasureHeartRateOnly()
+                        }
+                    },
+                    enabled = !runtimeState.isMeasuringNow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Medir FC")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (!healthConnectState.hasPermissions &&
+                            healthConnectState.status == HealthConnectStatus.AVAILABLE
+                        ) {
+                            onRequestHealthPermissions()
+                        } else {
+                            onMeasureSpo2BpOnly()
+                        }
+                    },
+                    enabled = !runtimeState.isMeasuringNow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Air,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Medir SpO₂ / Presión")
                 }
             }
 

@@ -162,20 +162,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun measureAndSyncNow() {
-        val currentConfig = config.value
-        val state = runtimeState.value
-        if (!state.isServiceRunning) {
-            HeartRateSyncService.startAndConnect(
-                context = getApplication(),
-                deviceAddress = currentConfig.lastDeviceAddress ?: Kw19bProtocol.DEFAULT_DEVICE_MAC,
-                deviceName = currentConfig.lastDeviceName ?: Kw19bProtocol.DEFAULT_DEVICE_NAME,
-                serviceUuid = currentConfig.serviceUuid,
-                characteristicUuid = currentConfig.characteristicUuid,
-                intervalMinutes = currentConfig.intervalMinutes
-            )
-        } else {
-            HeartRateSyncService.measureAndSyncNow(getApplication())
-        }
+        HeartRateSyncService.measureAndSyncNow(getApplication())
+    }
+
+    fun measureHeartRateOnly() {
+        HeartRateSyncService.measureHeartRateOnly(getApplication())
+    }
+
+    fun measureSpo2AndBpOnly() {
+        HeartRateSyncService.measureSpo2AndBpOnly(getApplication())
     }
 
     fun requestHistoryAndSleep() {

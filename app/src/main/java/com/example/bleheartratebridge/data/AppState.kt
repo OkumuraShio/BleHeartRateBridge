@@ -132,6 +132,7 @@ data class BridgeRuntimeState(
     val lastSyncTime: Instant? = null,
     val nextScheduledSyncTime: Instant? = null,
     val isMeasuringNow: Boolean = false,
+    val measuringLabel: String? = null,
     val isRequestingHistory: Boolean = false,
     val lastFee1Hex: String? = null,
     val lastFee1Time: Instant? = null,

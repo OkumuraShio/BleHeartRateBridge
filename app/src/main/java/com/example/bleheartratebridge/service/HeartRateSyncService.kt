@@ -29,6 +29,7 @@ import com.example.bleheartratebridge.data.HealthConnectRepository
 import com.example.bleheartratebridge.data.HexMonitorEntry
 import com.example.bleheartratebridge.data.Kw19bProtocol
 import com.example.bleheartratebridge.data.UserPreferences
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -67,9 +69,12 @@ class HeartRateSyncService : Service() {
     private lateinit var notificationManager: NotificationManager
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var measureTimeoutJob: Job? = null
+    private var measurementJob: Job? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempts = 0
+
+    private var pendingHrDeferred: CompletableDeferred<BleDataEvent.HeartRate>? = null
+    private var pendingSpo2BpDeferred: CompletableDeferred<BleDataEvent.OxygenAndBloodPressure>? = null
 
     private var intervalMinutes: Int = 5
     private var targetAddress: String? = Kw19bProtocol.DEFAULT_DEVICE_MAC
@@ -162,7 +167,15 @@ class HeartRateSyncService : Service() {
             }
 
             ACTION_MEASURE_AND_SYNC_NOW -> {
-                triggerMeasurementAndSync(isManual = true)
+                startSensorMeasurement(mode = MeasurementMode.FULL, isManual = true)
+            }
+
+            ACTION_MEASURE_HEART_RATE_ONLY -> {
+                startSensorMeasurement(mode = MeasurementMode.HEART_RATE_ONLY, isManual = true)
+            }
+
+            ACTION_MEASURE_SPO2_BP_ONLY -> {
+                startSensorMeasurement(mode = MeasurementMode.SPO2_BP_ONLY, isManual = true)
             }
 
             ACTION_REQUEST_HISTORY_AND_SLEEP -> {
@@ -171,7 +184,7 @@ class HeartRateSyncService : Service() {
 
             ACTION_SCHEDULED_SYNC_TICK -> {
                 Log.i(TAG, "Tick programado recibido (intervalo=${intervalMinutes}m)")
-                triggerMeasurementAndSync(isManual = false)
+                startSensorMeasurement(mode = MeasurementMode.FULL, isManual = false)
                 scheduleNextTick()
             }
 
@@ -179,7 +192,9 @@ class HeartRateSyncService : Service() {
                 stoppingByUser = true
                 cancelScheduledTick()
                 reconnectJob?.cancel()
-                measureTimeoutJob?.cancel()
+                measurementJob?.cancel()
+                pendingHrDeferred?.cancel()
+                pendingSpo2BpDeferred?.cancel()
                 bleManager.disconnect()
                 releaseWakeLockSafely()
                 _runtimeState.update {
@@ -187,6 +202,7 @@ class HeartRateSyncService : Service() {
                         isServiceRunning = false,
                         connectionState = ConnectionState.DISCONNECTED,
                         isMeasuringNow = false,
+                        measuringLabel = null,
                         isRequestingHistory = false,
                         nextScheduledSyncTime = null,
                         statusMessage = "Monitoreo en segundo plano detenido."
@@ -327,6 +343,8 @@ class HeartRateSyncService : Service() {
             Duration.between(lastSyncedHrInstant, event.timestamp) >=
             Duration.ofMinutes(intervalMinutes.toLong())
 
+        pendingHrDeferred?.complete(event)
+
         if (awaitingSync || intervalElapsed) {
             syncHeartRate(event)
         } else {
@@ -376,6 +394,8 @@ class HeartRateSyncService : Service() {
                 lastError = err.localizedMessage
             }
         }
+
+        pendingSpo2BpDeferred?.complete(event)
 
         if (syncedParts.isNotEmpty()) {
             _runtimeState.update {
@@ -497,51 +517,191 @@ class HeartRateSyncService : Service() {
         }
     }
 
-    private fun triggerMeasurementAndSync(isManual: Boolean) {
-        acquireWakeLock(timeoutMs = MEASURE_TIMEOUT_MS + 10_000L)
-        awaitingSync = true
-        measureTimeoutJob?.cancel()
+    private enum class MeasurementMode {
+        FULL,
+        HEART_RATE_ONLY,
+        SPO2_BP_ONLY
+    }
 
-        _runtimeState.update {
-            it.copy(
-                isMeasuringNow = true,
-                statusMessage = if (isManual) {
-                    "Solicitando lectura de actividad, batería y signos vitales…"
-                } else {
-                    "Ejecutando sincronización programada…"
+    /**
+     * Enciende realmente los sensores del KW19-B mediante comandos en 0xFEE2:
+     * - FC (0x6D): `6D 00` -> 150 ms -> `6D FF` -> espera `0x6D` (timeout 15 s) -> `6D 00`
+     * - SpO₂ + PA (0x69): `69 00 00 00` -> 150 ms -> `69 FF FF FF` -> espera `0x69` (timeout 20 s) -> `69 00 00 00`
+     */
+    private fun startSensorMeasurement(mode: MeasurementMode, isManual: Boolean) {
+        if (measurementJob?.isActive == true) {
+            Log.i(TAG, "Ya hay una medición en curso, ignorando solicitud duplicada.")
+            return
+        }
+
+        measurementJob = serviceScope.launch {
+            if (!_runtimeState.value.isServiceRunning) {
+                val saved = userPreferences.getConfig()
+                intervalMinutes = saved.intervalMinutes
+                targetAddress = saved.lastDeviceAddress ?: Kw19bProtocol.DEFAULT_DEVICE_MAC
+                targetName = saved.lastDeviceName ?: Kw19bProtocol.DEFAULT_DEVICE_NAME
+                targetServiceUuid = BleConstants.parseUuidOrNull(saved.serviceUuid)
+                    ?: Kw19bProtocol.SERVICE_FEEA_UUID
+                targetCharacteristicUuid = BleConstants.parseUuidOrNull(saved.characteristicUuid)
+                    ?: Kw19bProtocol.CHAR_FEE3_VITALS_UUID
+                _runtimeState.update {
+                    it.copy(
+                        isServiceRunning = true,
+                        intervalMinutes = intervalMinutes,
+                        connectedDeviceAddress = targetAddress,
+                        connectedDeviceName = targetName
+                    )
                 }
-            )
-        }
-        updateNotification()
+                scheduleNextTick()
+            }
+            acquireWakeLock(timeoutMs = 50_000L)
+            try {
+                // Si el reloj no está conectado, intenta reconectar y espera hasta 8 s
+                if (bleManager.connectionState.value != ConnectionState.CONNECTED) {
+                    if (!targetAddress.isNullOrBlank()) {
+                        _runtimeState.update {
+                            it.copy(
+                                isMeasuringNow = true,
+                                measuringLabel = "Conectando con KW19-B…",
+                                statusMessage = "Conectando con KW19-B para iniciar medición…"
+                            )
+                        }
+                        updateNotification()
+                        connectToTarget()
+                        val connected = waitForConnected(timeoutMs = 8_000L)
+                        if (!connected) {
+                            _runtimeState.update {
+                                it.copy(
+                                    errorMessage = "No se pudo conectar al KW19-B para iniciar la medición."
+                                )
+                            }
+                            return@launch
+                        }
+                    } else {
+                        _runtimeState.update {
+                            it.copy(errorMessage = "No hay reloj configurado.")
+                        }
+                        return@launch
+                    }
+                }
 
-        if (bleManager.connectionState.value != ConnectionState.CONNECTED && !targetAddress.isNullOrBlank()) {
-            connectToTarget()
-        } else {
-            bleManager.requestImmediateRefresh()
-        }
+                // Refresca también actividad (0xFEE1) y batería (0x2A19)
+                bleManager.requestActivityAndBatteryRefresh()
 
-        measureTimeoutJob = serviceScope.launch {
-            delay(MEASURE_TIMEOUT_MS)
-            if (awaitingSync) {
-                val recent = latestHrEvent
-                val isRecentFresh = recent != null &&
-                    Duration.between(recent.timestamp, Instant.now()) <= Duration.ofSeconds(30)
+                var hrResult: BleDataEvent.HeartRate? = null
+                var spo2BpResult: BleDataEvent.OxygenAndBloodPressure? = null
 
-                if (isRecentFresh && recent != null) {
-                    syncHeartRate(recent)
-                } else {
-                    awaitingSync = false
+                // Paso 1: Frecuencia cardíaca (0x6D)
+                if (mode == MeasurementMode.FULL || mode == MeasurementMode.HEART_RATE_ONLY) {
+                    val hrDeferred = CompletableDeferred<BleDataEvent.HeartRate>()
+                    pendingHrDeferred = hrDeferred
+                    awaitingSync = true
+
                     _runtimeState.update {
                         it.copy(
-                            isMeasuringNow = false,
-                            statusMessage = "Lectura completada. Si no llegó BPM nuevo, inicia medición en el reloj."
+                            isMeasuringNow = true,
+                            measuringLabel = "Midiendo FC (0x6D)…",
+                            statusMessage = if (isManual) {
+                                "Encendiendo sensor de pulso (6D FF)… espera hasta 15 s"
+                            } else {
+                                "Medición programada de FC (6D FF)…"
+                            },
+                            errorMessage = null
                         )
                     }
-                    releaseWakeLockSafely()
                     updateNotification()
+
+                    if (bleManager.hasFee2CommandChannel()) {
+                        bleManager.startHeartRateMeasurement()
+                    }
+
+                    hrResult = withTimeoutOrNull(Kw19bProtocol.HR_MEASUREMENT_TIMEOUT_MS) {
+                        hrDeferred.await()
+                    }
+                    pendingHrDeferred = null
+                    awaitingSync = false
+
+                    // Siempre apaga el sensor de FC al terminar o vencer timeout
+                    if (bleManager.hasFee2CommandChannel()) {
+                        bleManager.stopHeartRateMeasurement()
+                    }
                 }
+
+                // Paso 2: SpO₂ + Presión arterial (0x69)
+                if (mode == MeasurementMode.FULL || mode == MeasurementMode.SPO2_BP_ONLY) {
+                    if (mode == MeasurementMode.FULL) {
+                        delay(Kw19bProtocol.COMMAND_DELAY_MS)
+                    }
+
+                    val spo2Deferred = CompletableDeferred<BleDataEvent.OxygenAndBloodPressure>()
+                    pendingSpo2BpDeferred = spo2Deferred
+
+                    _runtimeState.update {
+                        it.copy(
+                            isMeasuringNow = true,
+                            measuringLabel = "Midiendo SpO₂ / PA (0x69)…",
+                            statusMessage = "Iniciando SpO₂ y presión arterial (69 FF FF FF)… espera hasta 20 s",
+                            errorMessage = null
+                        )
+                    }
+                    updateNotification()
+
+                    if (bleManager.hasFee2CommandChannel()) {
+                        bleManager.startSpo2AndBpMeasurement()
+                    }
+
+                    spo2BpResult = withTimeoutOrNull(Kw19bProtocol.SPO2_BP_MEASUREMENT_TIMEOUT_MS) {
+                        spo2Deferred.await()
+                    }
+                    pendingSpo2BpDeferred = null
+
+                    // Siempre apaga el sensor de SpO₂/PA al terminar o vencer timeout
+                    if (bleManager.hasFee2CommandChannel()) {
+                        bleManager.stopSpo2AndBpMeasurement()
+                    }
+                }
+
+                // Resumen final claro para el usuario
+                val summaryParts = buildList {
+                    hrResult?.let { add("FC ${it.bpm} BPM") }
+                    spo2BpResult?.spo2Percent?.let { add("SpO₂ $it%") }
+                    if (spo2BpResult?.systolicMmHg != null && spo2BpResult.diastolicMmHg != null) {
+                        add("PA ${spo2BpResult.systolicMmHg}/${spo2BpResult.diastolicMmHg} mmHg")
+                    }
+                }
+
+                _runtimeState.update {
+                    it.copy(
+                        statusMessage = if (summaryParts.isNotEmpty()) {
+                            "Medición completada y enviada a Health Connect: ${summaryParts.joinToString(" · ")}"
+                        } else {
+                            "Tiempo agotado sin nueva lectura del KW19-B. Verifica que esté ajustado en la muñeca."
+                        }
+                    )
+                }
+            } finally {
+                pendingHrDeferred = null
+                pendingSpo2BpDeferred = null
+                awaitingSync = false
+                _runtimeState.update {
+                    it.copy(
+                        isMeasuringNow = false,
+                        measuringLabel = null
+                    )
+                }
+                releaseWakeLockSafely()
+                updateNotification()
             }
         }
+    }
+
+    private suspend fun waitForConnected(timeoutMs: Long): Boolean {
+        val started = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - started < timeoutMs) {
+            if (bleManager.connectionState.value == ConnectionState.CONNECTED) return true
+            delay(250L)
+        }
+        return bleManager.connectionState.value == ConnectionState.CONNECTED
     }
 
     private fun requestHistoryAndSleepSequence() {
@@ -589,14 +749,10 @@ class HeartRateSyncService : Service() {
             deviceName = event.deviceName ?: targetName
         )
 
-        measureTimeoutJob?.cancel()
-        awaitingSync = false
-
         result.onSuccess { syncedAt ->
             lastSyncedHrInstant = syncedAt
             _runtimeState.update {
                 it.copy(
-                    isMeasuringNow = false,
                     lastSyncedBpm = event.bpm,
                     lastSyncTime = syncedAt,
                     statusMessage = "Sincronizado ${event.bpm} BPM a las ${formatTime(syncedAt)}",
@@ -606,13 +762,11 @@ class HeartRateSyncService : Service() {
         }.onFailure { error ->
             _runtimeState.update {
                 it.copy(
-                    isMeasuringNow = false,
                     errorMessage = "Error al escribir FC en Health Connect: ${error.localizedMessage}"
                 )
             }
         }
 
-        releaseWakeLockSafely()
         updateNotification()
     }
 
@@ -720,11 +874,19 @@ class HeartRateSyncService : Service() {
     override fun onDestroy() {
         cancelScheduledTick()
         reconnectJob?.cancel()
-        measureTimeoutJob?.cancel()
+        measurementJob?.cancel()
+        pendingHrDeferred?.cancel()
+        pendingSpo2BpDeferred?.cancel()
         releaseWakeLockSafely()
         bleManager.release()
         serviceScope.cancel()
-        _runtimeState.update { it.copy(isServiceRunning = false) }
+        _runtimeState.update {
+            it.copy(
+                isServiceRunning = false,
+                isMeasuringNow = false,
+                measuringLabel = null
+            )
+        }
         super.onDestroy()
     }
 
@@ -735,7 +897,6 @@ class HeartRateSyncService : Service() {
         const val NOTIFICATION_CHANNEL_ID = "heart_rate_sync_channel"
         private const val NOTIFICATION_ID = 1001
         private const val TICK_REQUEST_CODE = 2001
-        private const val MEASURE_TIMEOUT_MS = 15_000L
         private const val MAX_HEX_LOG_ENTRIES = 20
 
         const val ACTION_START_AND_CONNECT =
@@ -744,6 +905,10 @@ class HeartRateSyncService : Service() {
             "com.example.bleheartratebridge.action.UPDATE_INTERVAL"
         const val ACTION_MEASURE_AND_SYNC_NOW =
             "com.example.bleheartratebridge.action.MEASURE_AND_SYNC_NOW"
+        const val ACTION_MEASURE_HEART_RATE_ONLY =
+            "com.example.bleheartratebridge.action.MEASURE_HEART_RATE_ONLY"
+        const val ACTION_MEASURE_SPO2_BP_ONLY =
+            "com.example.bleheartratebridge.action.MEASURE_SPO2_BP_ONLY"
         const val ACTION_REQUEST_HISTORY_AND_SLEEP =
             "com.example.bleheartratebridge.action.REQUEST_HISTORY_AND_SLEEP"
         const val ACTION_SCHEDULED_SYNC_TICK =
@@ -796,6 +961,20 @@ class HeartRateSyncService : Service() {
         fun measureAndSyncNow(context: Context) {
             val intent = Intent(context, HeartRateSyncService::class.java).apply {
                 action = ACTION_MEASURE_AND_SYNC_NOW
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun measureHeartRateOnly(context: Context) {
+            val intent = Intent(context, HeartRateSyncService::class.java).apply {
+                action = ACTION_MEASURE_HEART_RATE_ONLY
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun measureSpo2AndBpOnly(context: Context) {
+            val intent = Intent(context, HeartRateSyncService::class.java).apply {
+                action = ACTION_MEASURE_SPO2_BP_ONLY
             }
             ContextCompat.startForegroundService(context, intent)
         }
