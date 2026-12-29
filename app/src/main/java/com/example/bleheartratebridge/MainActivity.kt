@@ -122,6 +122,14 @@ class MainActivity : ComponentActivity() {
                                     viewModel.measureAndSyncNow()
                                 }
                             },
+                            onRequestHistoryAndSleep = {
+                                val missingBle = requiredBlePermissions().filterNot(::hasPermission)
+                                if (missingBle.isNotEmpty()) {
+                                    runtimePermissionsLauncher.launch(missingBle.toTypedArray())
+                                } else {
+                                    viewModel.requestHistoryAndSleep()
+                                }
+                            },
                             onToggleService = {
                                 if (runtimeState.isServiceRunning) {
                                     viewModel.stopService()

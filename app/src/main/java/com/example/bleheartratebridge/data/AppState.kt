@@ -4,11 +4,11 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * Constantes estándar de Bluetooth SIG para el servicio de frecuencia cardíaca.
+ * Constantes estándar y del protocolo KW19-B para Bluetooth Low Energy.
  */
 object BleConstants {
-    const val STANDARD_HR_SERVICE_SHORT = "180D"
-    const val STANDARD_HR_MEASUREMENT_SHORT = "2A37"
+    const val STANDARD_HR_SERVICE_SHORT = "FEEA"
+    const val STANDARD_HR_MEASUREMENT_SHORT = "FEE3"
 
     val HEART_RATE_SERVICE_UUID: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
     val HEART_RATE_MEASUREMENT_UUID: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
@@ -17,7 +17,7 @@ object BleConstants {
     private const val BASE_UUID_SUFFIX = "-0000-1000-8000-00805f9b34fb"
 
     /**
-     * Convierte un UUID corto de 16 bits (ej. "180D" o "0x180D"), de 32 bits,
+     * Convierte un UUID corto de 16 bits (ej. "FEEA" o "0xFEEA"), de 32 bits,
      * o un UUID completo de 128 bits a [UUID]. Devuelve null si el formato es inválido.
      */
     fun parseUuidOrNull(raw: String): UUID? {
@@ -77,10 +77,32 @@ data class ScannedBleDevice(
  */
 data class BridgeConfig(
     val intervalMinutes: Int = 5,
-    val lastDeviceAddress: String? = null,
-    val lastDeviceName: String? = null,
-    val serviceUuid: String = BleConstants.HEART_RATE_SERVICE_UUID.toString(),
-    val characteristicUuid: String = BleConstants.HEART_RATE_MEASUREMENT_UUID.toString()
+    val lastDeviceAddress: String? = Kw19bProtocol.DEFAULT_DEVICE_MAC,
+    val lastDeviceName: String? = Kw19bProtocol.DEFAULT_DEVICE_NAME,
+    val serviceUuid: String = Kw19bProtocol.SERVICE_FEEA_UUID.toString(),
+    val characteristicUuid: String = Kw19bProtocol.CHAR_FEE3_VITALS_UUID.toString(),
+    val autoReconnectOnBoot: Boolean = true
+)
+
+/**
+ * Baseline diario persistido para calcular deltas incrementales de pasos,
+ * distancia y calorías antes de escribir en Health Connect.
+ */
+data class DailySyncBaseline(
+    val dateIso: String = "",
+    val steps: Int = 0,
+    val distanceMeters: Int = 0,
+    val caloriesKcal: Int = 0
+)
+
+/**
+ * Entrada del monitor hexadecimal en vivo.
+ */
+data class HexMonitorEntry(
+    val characteristicLabel: String,
+    val hex: String,
+    val timestamp: Instant,
+    val summary: String? = null
 )
 
 /**
@@ -90,16 +112,34 @@ data class BridgeConfig(
 data class BridgeRuntimeState(
     val isServiceRunning: Boolean = false,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
-    val connectedDeviceName: String? = null,
-    val connectedDeviceAddress: String? = null,
+    val connectedDeviceName: String? = Kw19bProtocol.DEFAULT_DEVICE_NAME,
+    val connectedDeviceAddress: String? = Kw19bProtocol.DEFAULT_DEVICE_MAC,
+    val batteryPercent: Int? = null,
     val latestBpm: Int? = null,
     val latestReadingTime: Instant? = null,
+    val latestSpo2Percent: Int? = null,
+    val latestSpo2Time: Instant? = null,
+    val latestSystolicMmHg: Int? = null,
+    val latestDiastolicMmHg: Int? = null,
+    val latestBpTime: Instant? = null,
+    val latestSteps: Int? = null,
+    val latestDistanceMeters: Int? = null,
+    val latestCaloriesKcal: Int? = null,
+    val latestActivityTime: Instant? = null,
+    val sleepStatusText: String = "Sin datos de sueño recibidos aún",
+    val lastHistoryPacketCount: Int = 0,
     val lastSyncedBpm: Int? = null,
     val lastSyncTime: Instant? = null,
     val nextScheduledSyncTime: Instant? = null,
     val isMeasuringNow: Boolean = false,
-    val activeServiceUuid: String = BleConstants.HEART_RATE_SERVICE_UUID.toString(),
-    val activeCharacteristicUuid: String = BleConstants.HEART_RATE_MEASUREMENT_UUID.toString(),
+    val isRequestingHistory: Boolean = false,
+    val lastFee1Hex: String? = null,
+    val lastFee1Time: Instant? = null,
+    val lastFee3Hex: String? = null,
+    val lastFee3Time: Instant? = null,
+    val hexLog: List<HexMonitorEntry> = emptyList(),
+    val activeServiceUuid: String = Kw19bProtocol.SERVICE_FEEA_UUID.toString(),
+    val activeCharacteristicUuid: String = Kw19bProtocol.CHAR_FEE3_VITALS_UUID.toString(),
     val intervalMinutes: Int = 5,
     val statusMessage: String? = null,
     val errorMessage: String? = null

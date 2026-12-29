@@ -3,6 +3,7 @@ package com.example.bleheartratebridge.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,17 +22,24 @@ class UserPreferences(private val context: Context) {
         val LAST_DEVICE_NAME = stringPreferencesKey("last_device_name")
         val SERVICE_UUID = stringPreferencesKey("service_uuid")
         val CHARACTERISTIC_UUID = stringPreferencesKey("characteristic_uuid")
+        val AUTO_RECONNECT_ON_BOOT = booleanPreferencesKey("auto_reconnect_on_boot")
+
+        val BASELINE_DATE = stringPreferencesKey("baseline_date")
+        val BASELINE_STEPS = intPreferencesKey("baseline_steps")
+        val BASELINE_DISTANCE_METERS = intPreferencesKey("baseline_distance_meters")
+        val BASELINE_CALORIES_KCAL = intPreferencesKey("baseline_calories_kcal")
     }
 
     val configFlow: Flow<BridgeConfig> = context.dataStore.data.map { prefs ->
         BridgeConfig(
             intervalMinutes = (prefs[Keys.INTERVAL_MINUTES] ?: 5).coerceIn(1, 60),
-            lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS],
-            lastDeviceName = prefs[Keys.LAST_DEVICE_NAME],
+            lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS] ?: Kw19bProtocol.DEFAULT_DEVICE_MAC,
+            lastDeviceName = prefs[Keys.LAST_DEVICE_NAME] ?: Kw19bProtocol.DEFAULT_DEVICE_NAME,
             serviceUuid = prefs[Keys.SERVICE_UUID]
-                ?: BleConstants.HEART_RATE_SERVICE_UUID.toString(),
+                ?: Kw19bProtocol.SERVICE_FEEA_UUID.toString(),
             characteristicUuid = prefs[Keys.CHARACTERISTIC_UUID]
-                ?: BleConstants.HEART_RATE_MEASUREMENT_UUID.toString()
+                ?: Kw19bProtocol.CHAR_FEE3_VITALS_UUID.toString(),
+            autoReconnectOnBoot = prefs[Keys.AUTO_RECONNECT_ON_BOOT] ?: true
         )
     }
 
@@ -50,13 +58,6 @@ class UserPreferences(private val context: Context) {
         }
     }
 
-    suspend fun clearLastDevice() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(Keys.LAST_DEVICE_ADDRESS)
-            prefs.remove(Keys.LAST_DEVICE_NAME)
-        }
-    }
-
     suspend fun setCustomUuids(serviceUuid: String, characteristicUuid: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SERVICE_UUID] = serviceUuid.trim()
@@ -64,10 +65,35 @@ class UserPreferences(private val context: Context) {
         }
     }
 
-    suspend fun resetUuidsToStandard() {
+    suspend fun resetUuidsToKw19b() {
         setCustomUuids(
-            BleConstants.HEART_RATE_SERVICE_UUID.toString(),
-            BleConstants.HEART_RATE_MEASUREMENT_UUID.toString()
+            Kw19bProtocol.SERVICE_FEEA_UUID.toString(),
+            Kw19bProtocol.CHAR_FEE3_VITALS_UUID.toString()
         )
+    }
+
+    suspend fun setAutoReconnectOnBoot(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTO_RECONNECT_ON_BOOT] = enabled
+        }
+    }
+
+    suspend fun getDailyBaseline(): DailySyncBaseline {
+        val prefs = context.dataStore.data.first()
+        return DailySyncBaseline(
+            dateIso = prefs[Keys.BASELINE_DATE].orEmpty(),
+            steps = prefs[Keys.BASELINE_STEPS] ?: 0,
+            distanceMeters = prefs[Keys.BASELINE_DISTANCE_METERS] ?: 0,
+            caloriesKcal = prefs[Keys.BASELINE_CALORIES_KCAL] ?: 0
+        )
+    }
+
+    suspend fun saveDailyBaseline(baseline: DailySyncBaseline) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BASELINE_DATE] = baseline.dateIso
+            prefs[Keys.BASELINE_STEPS] = baseline.steps
+            prefs[Keys.BASELINE_DISTANCE_METERS] = baseline.distanceMeters
+            prefs[Keys.BASELINE_CALORIES_KCAL] = baseline.caloriesKcal
+        }
     }
 }

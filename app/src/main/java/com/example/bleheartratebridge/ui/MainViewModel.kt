@@ -8,7 +8,9 @@ import com.example.bleheartratebridge.data.BleConstants
 import com.example.bleheartratebridge.data.BleHeartRateManager
 import com.example.bleheartratebridge.data.BridgeConfig
 import com.example.bleheartratebridge.data.BridgeRuntimeState
+import com.example.bleheartratebridge.data.HealthConnectSnapshot
 import com.example.bleheartratebridge.data.HealthConnectStatus
+import com.example.bleheartratebridge.data.Kw19bProtocol
 import com.example.bleheartratebridge.data.ScannedBleDevice
 import com.example.bleheartratebridge.service.HeartRateSyncService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,13 +20,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.Instant
 
 data class HealthConnectUiState(
     val status: HealthConnectStatus = HealthConnectStatus.UNAVAILABLE,
     val hasPermissions: Boolean = false,
-    val storedLastBpm: Int? = null,
-    val storedLastTime: Instant? = null
+    val snapshot: HealthConnectSnapshot = HealthConnectSnapshot()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -72,18 +72,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 false
             }
-            val latestStored = if (hasPerms) {
-                healthConnectRepository.readLatestHeartRate().getOrNull()
+            val snapshot = if (availability == HealthConnectStatus.AVAILABLE) {
+                healthConnectRepository.readSnapshot().getOrDefault(HealthConnectSnapshot())
             } else {
-                null
+                HealthConnectSnapshot()
             }
 
             _healthConnectState.update {
                 it.copy(
                     status = availability,
                     hasPermissions = hasPerms,
-                    storedLastBpm = latestStored?.bpm,
-                    storedLastTime = latestStored?.time
+                    snapshot = snapshot
                 )
             }
         }
@@ -102,7 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startBleScan() {
         _scannerError.value = null
         val targetUuid = BleConstants.parseUuidOrNull(config.value.serviceUuid)
-            ?: BleConstants.HEART_RATE_SERVICE_UUID
+            ?: Kw19bProtocol.SERVICE_FEEA_UUID
         scannerManager.startScan(targetUuid)
     }
 
@@ -114,9 +113,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCustomUuids(serviceUuidRaw: String, characteristicUuidRaw: String): String? {
         val parsedService = BleConstants.parseUuidOrNull(serviceUuidRaw)
-            ?: return "UUID de servicio inválido. Usa formato 180D o UUID de 128 bits."
+            ?: return "UUID de servicio inválido. Usa formato FEEA o UUID de 128 bits."
         val parsedChar = BleConstants.parseUuidOrNull(characteristicUuidRaw)
-            ?: return "UUID de característica inválido. Usa formato 2A37 o UUID de 128 bits."
+            ?: return "UUID de característica inválido. Usa formato FEE3 o UUID de 128 bits."
 
         viewModelScope.launch {
             preferences.setCustomUuids(parsedService.toString(), parsedChar.toString())
@@ -126,7 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetUuidsToStandard() {
         viewModelScope.launch {
-            preferences.resetUuidsToStandard()
+            preferences.resetUuidsToKw19b()
         }
     }
 
@@ -150,8 +149,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentConfig = config.value
         HeartRateSyncService.startAndConnect(
             context = getApplication(),
-            deviceAddress = currentConfig.lastDeviceAddress,
-            deviceName = currentConfig.lastDeviceName,
+            deviceAddress = currentConfig.lastDeviceAddress ?: Kw19bProtocol.DEFAULT_DEVICE_MAC,
+            deviceName = currentConfig.lastDeviceName ?: Kw19bProtocol.DEFAULT_DEVICE_NAME,
             serviceUuid = currentConfig.serviceUuid,
             characteristicUuid = currentConfig.characteristicUuid,
             intervalMinutes = currentConfig.intervalMinutes
@@ -166,11 +165,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentConfig = config.value
         val state = runtimeState.value
         if (!state.isServiceRunning) {
-            // startAndConnect ya establece awaitingSync = true y sincroniza al recibir el primer BPM.
             HeartRateSyncService.startAndConnect(
                 context = getApplication(),
-                deviceAddress = currentConfig.lastDeviceAddress,
-                deviceName = currentConfig.lastDeviceName,
+                deviceAddress = currentConfig.lastDeviceAddress ?: Kw19bProtocol.DEFAULT_DEVICE_MAC,
+                deviceName = currentConfig.lastDeviceName ?: Kw19bProtocol.DEFAULT_DEVICE_NAME,
                 serviceUuid = currentConfig.serviceUuid,
                 characteristicUuid = currentConfig.characteristicUuid,
                 intervalMinutes = currentConfig.intervalMinutes
@@ -180,8 +178,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearScannerError() {
-        _scannerError.value = null
+    fun requestHistoryAndSleep() {
+        HeartRateSyncService.requestHistoryAndSleep(getApplication())
     }
 
     override fun onCleared() {

@@ -166,7 +166,7 @@ fun BleScannerScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "Por defecto: 0x${BleConstants.STANDARD_HR_SERVICE_SHORT} / 0x${BleConstants.STANDARD_HR_MEASUREMENT_SHORT}",
+                                text = "Por defecto KW19-B: 0x${BleConstants.STANDARD_HR_SERVICE_SHORT} / 0x${BleConstants.STANDARD_HR_MEASUREMENT_SHORT} (+0xFEE1/0xFEE2)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -189,14 +189,14 @@ fun BleScannerScreen(
                             OutlinedTextField(
                                 value = serviceUuidInput,
                                 onValueChange = { serviceUuidInput = it },
-                                label = { Text("UUID del servicio (ej. 180D o 128-bit)") },
+                                label = { Text("UUID del servicio (ej. FEEA, 180D o 128-bit)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
                                 value = charUuidInput,
                                 onValueChange = { charUuidInput = it },
-                                label = { Text("UUID de característica (ej. 2A37 o 128-bit)") },
+                                label = { Text("UUID de característica (ej. FEE3, 2A37 o 128-bit)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -208,7 +208,7 @@ fun BleScannerScreen(
                                     onClick = {
                                         onResetUuidsToStandard()
                                         uuidFeedbackIsError = false
-                                        uuidFeedback = "UUIDs restaurados al estándar 0x180D / 0x2A37."
+                                        uuidFeedback = "UUIDs restaurados a KW19-B (0xFEEA / 0xFEE3)."
                                     }
                                 ) {
                                     Icon(
@@ -372,7 +372,7 @@ private fun DeviceRowCard(
             if (device.advertisesHeartRate) {
                 AssistChip(
                     onClick = onClick,
-                    label = { Text("HR 0x180D") }
+                    label = { Text("KW19-B / HR") }
                 )
             }
         }

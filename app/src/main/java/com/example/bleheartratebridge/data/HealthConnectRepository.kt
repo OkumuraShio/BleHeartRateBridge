@@ -5,29 +5,63 @@ import android.content.Intent
 import android.net.Uri
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.units.Percentage
+import androidx.health.connect.client.units.Pressure
+import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-data class StoredHeartRateSummary(
-    val bpm: Int,
-    val time: Instant
+data class HealthConnectSnapshot(
+    val lastBpm: Int? = null,
+    val lastBpmTime: Instant? = null,
+    val lastSpo2Percent: Int? = null,
+    val lastSpo2Time: Instant? = null,
+    val lastSystolicMmHg: Int? = null,
+    val lastDiastolicMmHg: Int? = null,
+    val lastBpTime: Instant? = null,
+    val todaySteps: Long? = null,
+    val todayDistanceMeters: Double? = null,
+    val todayCaloriesKcal: Double? = null,
+    val lastSleepDurationMinutes: Long? = null
 )
 
 /**
- * Repositorio para interactuar con Google Health a través de Health Connect
- * (`androidx.health.connect:connect-client`).
+ * Repositorio para leer y escribir métricas del KW19-B en Google Health / Health Connect.
+ *
+ * CRÍTICO: Todos los registros usan exclusivamente `Metadata.autoRecorded(device = Device(...))`.
  */
 class HealthConnectRepository(private val context: Context) {
 
     val requiredPermissions: Set<String> = setOf(
         HealthPermission.getReadPermission(HeartRateRecord::class),
-        HealthPermission.getWritePermission(HeartRateRecord::class)
+        HealthPermission.getWritePermission(HeartRateRecord::class),
+        HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+        HealthPermission.getWritePermission(OxygenSaturationRecord::class),
+        HealthPermission.getReadPermission(BloodPressureRecord::class),
+        HealthPermission.getWritePermission(BloodPressureRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
+        HealthPermission.getWritePermission(StepsRecord::class),
+        HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getWritePermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(SleepSessionRecord::class),
+        HealthPermission.getWritePermission(SleepSessionRecord::class)
     )
 
     private val client: HealthConnectClient?
@@ -36,6 +70,15 @@ class HealthConnectRepository(private val context: Context) {
         } else {
             null
         }
+
+    private fun watchDevice(deviceName: String?): Device = Device(
+        type = Device.TYPE_WATCH,
+        manufacturer = "KW19-B",
+        model = deviceName?.takeIf { it.isNotBlank() } ?: Kw19bProtocol.DEFAULT_DEVICE_NAME
+    )
+
+    private fun autoMetadata(deviceName: String?): Metadata =
+        Metadata.autoRecorded(device = watchDevice(deviceName))
 
     fun checkAvailability(): HealthConnectStatus {
         return when (HealthConnectClient.getSdkStatus(context, PROVIDER_PACKAGE_NAME)) {
@@ -54,29 +97,20 @@ class HealthConnectRepository(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    /**
-     * Escribe inmediatamente un valor válido de BPM como [HeartRateRecord] en Health Connect.
-     */
     suspend fun writeHeartRate(
         bpm: Int,
         timestamp: Instant = Instant.now(),
         deviceName: String? = null
     ): Result<Instant> = runCatching {
         require(bpm in 1..300) { "BPM fuera de rango válido: $bpm" }
-
-        val hc = client ?: error("Health Connect no está disponible en este dispositivo.")
-        val granted = hc.permissionController.getGrantedPermissions()
-        if (!granted.contains(HealthPermission.getWritePermission(HeartRateRecord::class))) {
-            error("Falta el permiso de escritura de frecuencia cardíaca en Health Connect.")
-        }
+        val hc = client ?: error("Health Connect no está disponible.")
+        ensureWritePermission(hc, HeartRateRecord::class, "frecuencia cardíaca")
 
         val zoneOffset = ZoneId.systemDefault().rules.getOffset(timestamp)
-        val endTime = timestamp.plusSeconds(1)
-
         val record = HeartRateRecord(
             startTime = timestamp,
             startZoneOffset = zoneOffset,
-            endTime = endTime,
+            endTime = timestamp.plusSeconds(1),
             endZoneOffset = zoneOffset,
             samples = listOf(
                 HeartRateRecord.Sample(
@@ -84,51 +118,265 @@ class HealthConnectRepository(private val context: Context) {
                     beatsPerMinute = bpm.toLong()
                 )
             ),
-            metadata = Metadata.automaticallyRecorded(
-                device = Device(
-                    type = Device.TYPE_WATCH,
-                    manufacturer = "BLE Generic",
-                    model = deviceName?.takeIf { it.isNotBlank() } ?: "Smartwatch BLE"
-                )
-            )
+            metadata = autoMetadata(deviceName)
         )
-
         hc.insertRecords(listOf(record))
         timestamp
     }
 
-    /**
-     * Lee el último registro de frecuencia cardíaca guardado en Health Connect
-     * durante las últimas 24 horas.
-     */
-    suspend fun readLatestHeartRate(): Result<StoredHeartRateSummary?> = runCatching {
-        val hc = client ?: return@runCatching null
+    suspend fun writeOxygenSaturation(
+        spo2Percent: Int,
+        timestamp: Instant = Instant.now(),
+        deviceName: String? = null
+    ): Result<Instant> = runCatching {
+        require(spo2Percent in 1..100) { "SpO₂ fuera de rango válido: $spo2Percent" }
+        val hc = client ?: error("Health Connect no está disponible.")
+        ensureWritePermission(hc, OxygenSaturationRecord::class, "SpO₂")
+
+        val zoneOffset = ZoneId.systemDefault().rules.getOffset(timestamp)
+        val record = OxygenSaturationRecord(
+            time = timestamp,
+            zoneOffset = zoneOffset,
+            percentage = Percentage(spo2Percent.toDouble()),
+            metadata = autoMetadata(deviceName)
+        )
+        hc.insertRecords(listOf(record))
+        timestamp
+    }
+
+    suspend fun writeBloodPressure(
+        systolicMmHg: Int,
+        diastolicMmHg: Int,
+        timestamp: Instant = Instant.now(),
+        deviceName: String? = null
+    ): Result<Instant> = runCatching {
+        require(systolicMmHg in 20..300 && diastolicMmHg in 10..200) {
+            "Presión arterial fuera de rango válido: $systolicMmHg/$diastolicMmHg"
+        }
+        val hc = client ?: error("Health Connect no está disponible.")
+        ensureWritePermission(hc, BloodPressureRecord::class, "presión arterial")
+
+        val zoneOffset = ZoneId.systemDefault().rules.getOffset(timestamp)
+        val record = BloodPressureRecord(
+            time = timestamp,
+            zoneOffset = zoneOffset,
+            systolic = Pressure.millimetersOfMercury(systolicMmHg.toDouble()),
+            diastolic = Pressure.millimetersOfMercury(diastolicMmHg.toDouble()),
+            bodyPosition = BloodPressureRecord.BODY_POSITION_UNKNOWN,
+            measurementLocation = BloodPressureRecord.MEASUREMENT_LOCATION_LEFT_WRIST,
+            metadata = autoMetadata(deviceName)
+        )
+        hc.insertRecords(listOf(record))
+        timestamp
+    }
+
+    suspend fun writeActivityDeltas(
+        deltaSteps: Int,
+        deltaDistanceMeters: Int,
+        deltaCaloriesKcal: Int,
+        endTime: Instant = Instant.now(),
+        deviceName: String? = null
+    ): Result<Instant> = runCatching {
+        val hc = client ?: error("Health Connect no está disponible.")
         val granted = hc.permissionController.getGrantedPermissions()
-        if (!granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
-            return@runCatching null
+        val zoneOffset = ZoneId.systemDefault().rules.getOffset(endTime)
+        val startTime = endTime.minusSeconds(60)
+        val recordsToInsert = mutableListOf<androidx.health.connect.client.records.Record>()
+
+        if (deltaSteps > 0 &&
+            granted.contains(HealthPermission.getWritePermission(StepsRecord::class))
+        ) {
+            recordsToInsert.add(
+                StepsRecord(
+                    count = deltaSteps.toLong(),
+                    startTime = startTime,
+                    startZoneOffset = zoneOffset,
+                    endTime = endTime,
+                    endZoneOffset = zoneOffset,
+                    metadata = autoMetadata(deviceName)
+                )
+            )
         }
 
-        val now = Instant.now()
-        val request = ReadRecordsRequest(
-            recordType = HeartRateRecord::class,
-            timeRangeFilter = TimeRangeFilter.between(
-                startTime = now.minus(24, ChronoUnit.HOURS),
-                endTime = now.plus(1, ChronoUnit.MINUTES)
-            ),
-            ascendingOrder = false,
-            pageSize = 10
-        )
-
-        val response = hc.readRecords(request)
-        val latestSample = response.records
-            .flatMap { it.samples }
-            .maxByOrNull { it.time }
-
-        latestSample?.let {
-            StoredHeartRateSummary(
-                bpm = it.beatsPerMinute.toInt(),
-                time = it.time
+        if (deltaDistanceMeters > 0 &&
+            granted.contains(HealthPermission.getWritePermission(DistanceRecord::class))
+        ) {
+            recordsToInsert.add(
+                DistanceRecord(
+                    distance = Length.meters(deltaDistanceMeters.toDouble()),
+                    startTime = startTime,
+                    startZoneOffset = zoneOffset,
+                    endTime = endTime,
+                    endZoneOffset = zoneOffset,
+                    metadata = autoMetadata(deviceName)
+                )
             )
+        }
+
+        if (deltaCaloriesKcal > 0 &&
+            granted.contains(HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class))
+        ) {
+            recordsToInsert.add(
+                TotalCaloriesBurnedRecord(
+                    energy = Energy.kilocalories(deltaCaloriesKcal.toDouble()),
+                    startTime = startTime,
+                    startZoneOffset = zoneOffset,
+                    endTime = endTime,
+                    endZoneOffset = zoneOffset,
+                    metadata = autoMetadata(deviceName)
+                )
+            )
+        }
+
+        if (recordsToInsert.isNotEmpty()) {
+            hc.insertRecords(recordsToInsert)
+        }
+        endTime
+    }
+
+    suspend fun writeSleepSession(
+        startTime: Instant,
+        endTime: Instant,
+        stages: List<SleepSessionRecord.Stage> = emptyList(),
+        deviceName: String? = null
+    ): Result<Instant> = runCatching {
+        require(startTime.isBefore(endTime)) { "startTime debe ser anterior a endTime." }
+        val hc = client ?: error("Health Connect no está disponible.")
+        ensureWritePermission(hc, SleepSessionRecord::class, "sueño")
+
+        val zone = ZoneId.systemDefault().rules
+        val record = SleepSessionRecord(
+            startTime = startTime,
+            startZoneOffset = zone.getOffset(startTime),
+            endTime = endTime,
+            endZoneOffset = zone.getOffset(endTime),
+            stages = stages,
+            metadata = autoMetadata(deviceName)
+        )
+        hc.insertRecords(listOf(record))
+        endTime
+    }
+
+    suspend fun readSnapshot(): Result<HealthConnectSnapshot> = runCatching {
+        val hc = client ?: return@runCatching HealthConnectSnapshot()
+        val granted = hc.permissionController.getGrantedPermissions()
+        val now = Instant.now()
+        val startOfDay = LocalDate.now(ZoneId.systemDefault())
+            .atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+        val last24h = TimeRangeFilter.between(now.minus(24, ChronoUnit.HOURS), now.plus(1, ChronoUnit.MINUTES))
+        val todayRange = TimeRangeFilter.between(startOfDay, now.plus(1, ChronoUnit.MINUTES))
+
+        val latestHr = if (granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = last24h,
+                        ascendingOrder = false,
+                        pageSize = 10
+                    )
+                ).records.flatMap { it.samples }.maxByOrNull { it.time }
+            }.getOrNull()
+        } else null
+
+        val latestSpo2 = if (granted.contains(HealthPermission.getReadPermission(OxygenSaturationRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = OxygenSaturationRecord::class,
+                        timeRangeFilter = last24h,
+                        ascendingOrder = false,
+                        pageSize = 5
+                    )
+                ).records.maxByOrNull { it.time }
+            }.getOrNull()
+        } else null
+
+        val latestBp = if (granted.contains(HealthPermission.getReadPermission(BloodPressureRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = BloodPressureRecord::class,
+                        timeRangeFilter = last24h,
+                        ascendingOrder = false,
+                        pageSize = 5
+                    )
+                ).records.maxByOrNull { it.time }
+            }.getOrNull()
+        } else null
+
+        val todaySteps = if (granted.contains(HealthPermission.getReadPermission(StepsRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = StepsRecord::class,
+                        timeRangeFilter = todayRange
+                    )
+                ).records.sumOf { it.count }
+            }.getOrNull()
+        } else null
+
+        val todayDistance = if (granted.contains(HealthPermission.getReadPermission(DistanceRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = DistanceRecord::class,
+                        timeRangeFilter = todayRange
+                    )
+                ).records.sumOf { it.distance.inMeters }
+            }.getOrNull()
+        } else null
+
+        val todayCalories = if (granted.contains(HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = TotalCaloriesBurnedRecord::class,
+                        timeRangeFilter = todayRange
+                    )
+                ).records.sumOf { it.energy.inKilocalories }
+            }.getOrNull()
+        } else null
+
+        val lastSleepMinutes = if (granted.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))) {
+            runCatching {
+                hc.readRecords(
+                    ReadRecordsRequest(
+                        recordType = SleepSessionRecord::class,
+                        timeRangeFilter = last24h,
+                        ascendingOrder = false,
+                        pageSize = 1
+                    )
+                ).records.firstOrNull()?.let { session ->
+                    Duration.between(session.startTime, session.endTime).toMinutes()
+                }
+            }.getOrNull()
+        } else null
+
+        HealthConnectSnapshot(
+            lastBpm = latestHr?.beatsPerMinute?.toInt(),
+            lastBpmTime = latestHr?.time,
+            lastSpo2Percent = latestSpo2?.percentage?.value?.toInt(),
+            lastSpo2Time = latestSpo2?.time,
+            lastSystolicMmHg = latestBp?.systolic?.inMillimetersOfMercury?.toInt(),
+            lastDiastolicMmHg = latestBp?.diastolic?.inMillimetersOfMercury?.toInt(),
+            lastBpTime = latestBp?.time,
+            todaySteps = todaySteps,
+            todayDistanceMeters = todayDistance,
+            todayCaloriesKcal = todayCalories,
+            lastSleepDurationMinutes = lastSleepMinutes
+        )
+    }
+
+    private suspend fun <T : androidx.health.connect.client.records.Record> ensureWritePermission(
+        hc: HealthConnectClient,
+        recordClass: kotlin.reflect.KClass<T>,
+        label: String
+    ) {
+        val granted = hc.permissionController.getGrantedPermissions()
+        if (!granted.contains(HealthPermission.getWritePermission(recordClass))) {
+            error("Falta permiso de escritura para $label en Health Connect.")
         }
     }
 
